@@ -577,3 +577,8 @@ test('create(): an invalid sync (incl. null) is refused before anything else; th
   const container = { appendChild() {}, append() {} };
   for (const sync of ['vid', null, 1, 'CANVAS']) {
     await assert.rejects(create({ avatar: 'a/avatar.json', container, sync }), (e) => e.name === 'OptionsError' && /"sync" must be/.test(e.message), `sync ${String(sync)}`);
+  }
+  // the default is used only when the page gives no sync (source check: create() is DOM-only and not run under node)
+  const src = readFileSync(new URL('../src/browser/create.ts', import.meta.url), 'utf8');
+  assert.match(src, /const sync: PatchSync = syncOption \?\? platformSync\(/);
+});

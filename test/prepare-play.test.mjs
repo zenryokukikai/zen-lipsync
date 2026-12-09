@@ -40,6 +40,8 @@ async function fakePlayer() {
     shownLoop: { avatar, comp: { frame: () => ({ bitmap: { width: 1, height: 1, close() {} }, x: 0, y: 0 }) } },
     shown: { video: { currentTime: 4.012 } }, lips, ctx, prevClips: [], clip: null, speakGen: 0, switching: false, cancelSwitch: null,
     canvas: { getContext: () => ({ clearRect() {} }) }, shownPatch: null, timing: { frames: 0, inferMs: 0 }, playFirstMs: [], lead: 8,
+    // the audio keep-alive (1.6.2) is not under test here: what start / stop of a speech call on it
+    keepAlive: { speechStarted() {}, speechOver() {}, holding: false }, silent: null, pausedByUser: false,
   });
   return { p, ctx, starts, sentenceRan: () => releaseSentence !== null, release: () => releaseSentence?.() };
 }
