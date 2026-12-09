@@ -103,13 +103,13 @@ React：`<ZenLipSync avatar="/avatars/marine/avatar.json" onReady={(avatar) => a
 
 | API | 説明 |
 |---|---|
-| `create({ container, avatar, fit?, weights?, idle?, sync?, onProgress? })` | アバターを読み込み、待機映像を流し始めます。`fit`：`'contain'`（既定）・`'cover'`。`weights`：`'i8'`（既定）・`'f32'`・`'i8q'`。`sync`：口元を待機映像のどのコマに合わせるか（`'auto'`・`'video'`・`'next'`・`'canvas'`）。指定しないとき、Windows では `'canvas'`（顔と口元を同じ 1 コマから描く。Windows のブラウザは `<video>` を GPU の映像処理を通して表示することがあり、口元だけ色が違って見えることがあるため）、それ以外では `'auto'`。話し始めに引っかかりが見えるページは `sync: 'auto'` を指定できます。 |
+| `create({ container, avatar, fit?, weights?, idle?, sync?, onProgress? })` | アバターを読み込み、待機映像を流し始めます。`fit`：`'contain'`（既定）・`'cover'`。`weights`：`'i8'`（既定）・`'f32'`・`'i8q'`。`sync`：口元を待機映像のどのコマに合わせるか（`'auto'`・`'video'`・`'next'`・`'canvas'`）。指定しないとき、Windows では `'canvas'`（顔と口元を同じ 1 コマから描く。Windows のブラウザは `<video>` を GPU の映像処理を通して表示することがあり、口元だけ色が違って見えることがあるため）、それ以外では `'auto'`。話し始めに引っかかりが見えるページは `sync: 'auto'` を指定できます。`matte` を指定したときは常に `'canvas'` です。 |
 | `speak(audio)` / `speakStream(chunks)` | 話させます。鳴り終わると解決します。`speakStream` は届いた順につなげて話します。 |
 | `prepare(audio)` / `play(prepared)` | 前もって準備し、決めた時刻にすぐ鳴らします（下の「決めた時刻に話させる」）。 |
 | `setIdle(name)` | 待機映像を切り替えます（話していない間だけ。似たフレームで 0.3 秒のクロスフェード）。 |
 | `create({ mouthOpen: { scale } })` / `setMouthOpen(m)` / `mouthOpenAvailable` | 口の開き具合。`scale` は 0 より大きく 1 以下（口を開く量を小さくするだけ。1 より大きい値はエラー）（1・`null` は今までどおりで、出力もまったく同じ。小さくすると口があまり開かない）。開く向きの成分だけ縮め、唇の形は残します。パックに `mouth_open_dir.f32` が要り、使えるかは `mouthOpenAvailable` で分かります。使えない設定はエラーになります。同梱のアバターでは、アバターパック 1.1.4 以降（`#v1.1.4`）が要ります。 |
 | `on(event, listener)` | `ready`・`speechstart`・`speechend`・`idlechange`・`error`。戻り値の関数で解除します。`speechstart` には、音が耳に届く時刻（`audioTime`：アバターの AudioContext の時計、`performanceTime`：`performance.now()` の時計）と、この端末の音の出口の遅れ（`outputDelayMs`）が付きます。 |
-| `stop()` / `pause()` / `resume()` / `destroy()` | 止める（待機映像は続く）・一時停止・再開・解放。 |
+| `stop()` / `pause()` / `resume()` / `destroy()` | 止める（待機映像は続く）・一時停止・再開・解放。一時停止中に `speak()` などで話させると、一時停止は解けて話します。 |
 | エラー | `WebGPUUnavailableError`（`reason`：`'no-navigator-gpu'`・`'no-adapter'`）、`OptionsError`、`AvatarPackError` |
 
 **口元と待機映像のコマの合わせ方**：口元は、画面に出ている待機映像のコマに合わせて、その上の canvas に描きます。ブラウザによっては canvas が待機映像より 1 回遅れて画面に出るため（iPhone の Safari など）、既定（`sync: 'auto'`）では端末ごとに描画が間に合っているかを測り、いつも遅れる端末では 1 コマ先の口元を描きます。測れない端末（フレームの表示時刻が別の時計のもの）は、待機中の最初の 2 コマで 1 コマ先に切り替えます。`LipSyncPlayer.create(…, { sync })` で `'video'`（そのコマ）・`'next'`（1 コマ先）・`'canvas'`（待機映像のコマと口元を同じ canvas に描く）に固定できます。

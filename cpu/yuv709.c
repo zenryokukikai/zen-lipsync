@@ -3,7 +3,7 @@
 // AVX-512, AVX2 and SSE4.1, auto-vectorised) and for WebAssembly SIMD128 (scripts/build-cpu-wasm.sh: cpu/yuv709w.wasm).
 //
 // The result matches ffmpeg's accurate conversion (scale flags bicubic+accurate_rnd+full_chroma_int+full_chroma_inp,
-// node/ffmpeg.ts decodeToRgbFilter): mean 0.003 levels, at most 1 level apart (kikka 1.2.2, 1280x720). The chroma is
+// node/ffmpeg.ts decodeToRgbFilter): mean 0.0035 levels, at most 1 level apart (kikka 1.2.2, 1280x720). The chroma is
 // upsampled as that scale does: centre-sited 4:2:0 samples (the idle videos say "unspecified"), a 4-tap cubic per axis
 // (B = 0, C = 0.6, swscale's bicubic), edges clamped. At this 2x the taps are fixed: -9, 77, 279, -27 (/320).
 // Near the frame's edges swscale shifts its taps inside the frame (rows / columns 0..2 differ from the clamp by a few

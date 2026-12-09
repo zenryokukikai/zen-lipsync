@@ -158,3 +158,58 @@ test('medianPhase: late frame callbacks do not move the video\'s phase; fewer th
   // the callbacks' mediaTime minus their timestamp: 3 of 9 came 30-60 ms late (a busy main thread)
   assert.equal(medianPhase([100, 101, 40, 99, 100, 70, 101, 100, 55]), 100);
 });
+
+test('pause() then play(): the speech ends the pause, the context runs and stays running, play() resolves', async () => {
+  const { p, ctx, starts, sentenceRan, release } = await fakePlayer();
+  const { AudioKeepAlive } = await import('../dist/runtime/audio-keepalive.js');
+  // a context the keep-alive works on: resume() / suspend() change the state and send a statechange
+  let onChange = null;
+  ctx.addEventListener = (type, f) => { if (type === 'statechange') onChange = f; };
+  ctx.removeEventListener = () => {};
+  ctx.resume = async () => { ctx.state = 'running'; onChange?.(); };
+  ctx.suspend = async () => { ctx.state = 'suspended'; onChange?.(); };
+  const video = { currentTime: 4.012, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+  p.shown = { video, loop: p.shownLoop }; p.standby = null; p.silent = null; p.matte = null;
+  p.keepAlive = new AudioKeepAlive(ctx, { pausedByUser: () => p.pausedByUser, speaking: () => p.speaking, hold: () => {}, release: () => {} });
+  try {
+    p.pause();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(ctx.state, 'suspended');
+    const plan = await p.prepareSpeech(new Float32Array(16000).map((_, i) => Math.sin(i / 5) * 0.3), 16000, { warm: false });
+    const done = p.play(plan);
+    for (let i = 0; i < 20 && !sentenceRan(); i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(p.pausedByUser, false, 'the pause ended');
+    assert.equal(ctx.state, 'running', 'the keep-alive does not suspend it again');
+    assert.equal(video.paused, false, 'the idle video plays again');
+    assert.equal(starts.length, 1);
+    release();
+    ctx.currentTime = 11.5;
+    p.clip?.source?.onended?.();
+    p.stop();
+    await done;
+  } finally { p.keepAlive.dispose(); }
+});
+
+test('pause() then speak(): the speech ends the pause before it waits for the audio clock (the context stays running)', async () => {
+  const { p, ctx } = await fakePlayer();
+  const { AudioKeepAlive } = await import('../dist/runtime/audio-keepalive.js');
+  let onChange = null;
+  ctx.addEventListener = (type, f) => { if (type === 'statechange') onChange = f; };
+  ctx.removeEventListener = () => {};
+  ctx.resume = async () => { ctx.state = 'running'; onChange?.(); };
+  ctx.suspend = async () => { ctx.state = 'suspended'; onChange?.(); };
+  const video = { currentTime: 4.012, paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+  p.shown = { video, loop: p.shownLoop }; p.standby = null; p.silent = null; p.matte = null;
+  p.keepAlive = new AudioKeepAlive(ctx, { pausedByUser: () => p.pausedByUser, speaking: () => p.speaking, hold: () => {}, release: () => {} });
+  try {
+    p.pause();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(ctx.state, 'suspended');
+    // speak()'s first step (audioRunning): the audio clock moves once the context runs
+    const tick = setInterval(() => { if (ctx.state === 'running') ctx.currentTime += 0.01; }, 5);
+    try { await p.audioRunning(); } finally { clearInterval(tick); }
+    assert.equal(p.pausedByUser, false);
+    assert.equal(ctx.state, 'running');
+    assert.equal(video.paused, false);
+  } finally { p.keepAlive.dispose(); }
+});

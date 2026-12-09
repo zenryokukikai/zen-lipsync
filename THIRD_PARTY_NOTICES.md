@@ -3,7 +3,7 @@
 The runtime code, the WGSL kernels, and the C/WebAssembly CPU kernels are written by Zenryoku Kikai Inc.
 The WebP decoder for Node (`cpu/webp/`) is third-party code, listed below.
 
-## Emscripten (build tool for `cpu/lip8w.*`, `cpu/lip8r.*`)
+## Emscripten (build tool for `cpu/lip8w.*`, `cpu/lip8r.*`, `cpu/sconvw.*`, `cpu/yuv709w.*`)
 
 The WebAssembly files and their JavaScript loaders in `cpu/` are produced with Emscripten, whose runtime support code
 is included in the generated loader. Emscripten is available under the MIT license and the University of

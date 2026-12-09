@@ -125,6 +125,8 @@ class BrowserAvatar implements AvatarHandle {
 
   constructor(private readonly player: LipSyncPlayer, private readonly box: HTMLElement, loadMs: number, loadedBytes: number) {
     queueMicrotask(() => this.events.emit('ready', { backend: 'webgpu', loadMs, loadedBytes }));
+    // speech the player drops itself (its sound stayed stopped for 10 s) ends here, as interrupted
+    player.onDropped = () => this.stop();
   }
 
   get idle(): string { return this.player.idle; }

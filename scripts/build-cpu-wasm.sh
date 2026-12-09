@@ -3,6 +3,7 @@
 # (relaxed SIMD; faster where supported). Single thread.
 # Also cpu/sconvw.{mjs,wasm}: the sentence model's conv (native/x86/sconv.c, SIMD128) for Node without the native addon,
 # and cpu/yuv709w.{mjs,wasm}: the idle video's colour conversion (cpu/yuv709.c, SIMD128), the same.
+# Built with emcc 6.0.13 (the committed cpu/yuv709w.{mjs,wasm} rebuild byte-identical with it).
 set -e
 cd "$(dirname "$0")/../cpu"
 for v in w r; do

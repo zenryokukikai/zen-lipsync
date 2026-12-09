@@ -1,5 +1,5 @@
 // SilentMediaElement / silentElementWanted (src/runtime/audio-keepalive.ts): on iOS a silent stream is kept playing in an
-// <audio playsinline> element (issue #34: the voice stays audible after the page stops its microphone). It is fed by a
+// <audio playsinline> element (the voice stays audible after the page stops its microphone). It is fed by a
 // ConstantSourceNode that runs for the element's whole life (an unfed stream clicked on the iPhone), paused with the
 // player and cleaned up on destroy().
 import test from 'node:test';

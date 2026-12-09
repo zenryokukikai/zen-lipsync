@@ -252,7 +252,7 @@ export class AudioKeepAlive {
 /**
  * WebKit (iOS) moves the page's audio route away when the page stops its last microphone track (the audio session leaves
  * play-and-record): the AudioContext stays 'running' but its output is no longer heard (no state change, so the
- * keep-alive above cannot see it). Measured on an iPhone (issue #34): a silent media stream kept playing in an
+ * keep-alive above cannot see it). Measured on an iPhone: a silent media stream kept playing in an
  * <audio playsinline> element from the first gesture keeps the page a media player, and the voice on ctx.destination
  * stays audible after the microphone stops and with the silent switch on; output delay unchanged (77-81 ms).
  *

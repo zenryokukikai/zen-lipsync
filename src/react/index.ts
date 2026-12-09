@@ -22,15 +22,15 @@ export function ZenLipSync(props: ZenLipSyncProps): ReactElement {
     if (!el) return undefined;
     let handle: AvatarHandle | null = null;
     let gone = false;
-    const { avatar, assetsBaseUrl, weights, idle, onProgress, fit } = cb.current;
-    const opts: BrowserCreateOptions = { container: el, avatar, ...(assetsBaseUrl ? { assetsBaseUrl } : {}), ...(weights ? { weights } : {}), ...(idle ? { idle } : {}), ...(onProgress ? { onProgress } : {}), ...(fit ? { fit } : {}) };
+    const { avatar, assetsBaseUrl, weights, idle, onProgress, fit, sync } = cb.current;
+    const opts: BrowserCreateOptions = { container: el, avatar, ...(assetsBaseUrl ? { assetsBaseUrl } : {}), ...(weights ? { weights } : {}), ...(idle ? { idle } : {}), ...(onProgress ? { onProgress } : {}), ...(fit ? { fit } : {}), ...(sync ? { sync } : {}) };
     create(opts).then((h) => {
       if (gone) { h.destroy(); return; }
       handle = h;
       cb.current.onReady?.(h);
     }, (e: unknown) => { if (!gone) cb.current.onError?.(e instanceof Error ? e : new Error(String(e))); });
     return () => { gone = true; handle?.destroy(); };
-  }, [props.avatar, props.assetsBaseUrl, props.weights, props.idle, props.fit]);
+  }, [props.avatar, props.assetsBaseUrl, props.weights, props.idle, props.fit, props.sync]);
   return createElement('div', { ref, className: props.className, style: props.style });
 }
 

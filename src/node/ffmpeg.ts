@@ -29,7 +29,7 @@ export function resolveFfmpeg(path?: string): string {
  * SDK draws on (rgb24, full range), as a browser shows the video. One place for every ffmpeg scale on Node (idle decode,
  * video outputs, JPEG frames): the matrix, both ranges and the swscale flags are always given. ffmpeg's default scale
  * rounds coarsely and interpolates the chroma loosely, so an idle frame decoded and encoded again came out darker and
- * more saturated than the pack's (kikka: luma -0.96 levels on average; another avatar's wall: saturation 2.37 -> 2.84);
+ * more saturated than the pack's (kikka: luma -0.96 levels on average);
  * with accurate rounding and full chroma interpolation, decode + encode gives the pack's frame back (luma 0.000, chroma
  * 0.006 levels on average). bicubic is ffmpeg's default for the scale filter, written out so the flags are complete.
  */
