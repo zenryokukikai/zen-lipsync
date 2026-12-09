@@ -9,6 +9,8 @@
 // feat Float32Array [28160], z [640], out [168960]; run calls are synchronous (a few ms).
 // - the sentence model's conv1d (native/x86/sconv.c): a.sconv(x, w, b, C, T, dil, r|null, y); AVX-512F > AVX2,
 //   chosen once; a.sconvKernel() -> 'avx512' | 'avx2' | '' (none: the caller uses another conv).
+// - the idle video's colours (cpu/yuv709.c): a.yuv709(yuv420p Uint8Array, W, H, rgb24 Uint8Array); AVX-512BW > AVX2 >
+//   SSE4.1, chosen once; a.yuv709Kernel() -> 'avx512' | 'avx2' | 'sse41' | ''.
 #include <node_api.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -175,6 +177,46 @@ static napi_value js_sconv(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+int yuv709_avx512(const uint8_t *y, const uint8_t *u, const uint8_t *v, int W, int H, uint8_t *rgb);
+int yuv709_avx2(const uint8_t *y, const uint8_t *u, const uint8_t *v, int W, int H, uint8_t *rgb);
+int yuv709_sse41(const uint8_t *y, const uint8_t *u, const uint8_t *v, int W, int H, uint8_t *rgb);
+typedef int (*Yuv709Fn)(const uint8_t *, const uint8_t *, const uint8_t *, int, int, uint8_t *);
+/* The colour conversion's kernel, chosen once (ZEN_LIPSYNC_KERNEL=avx2 / sse41 keeps it lower, as the frame models). */
+static int yuv_k;
+static pthread_once_t yuv_once = PTHREAD_ONCE_INIT;
+static void yuv_pick(void) {
+  const char *want = getenv("ZEN_LIPSYNC_KERNEL");
+  const int no512 = want && (!strcmp(want, "avx2") || !strcmp(want, "sse41")), no2 = want && !strcmp(want, "sse41");
+  __builtin_cpu_init();
+  yuv_k = !no512 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") ? 1
+    : !no2 && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? 2 : __builtin_cpu_supports("sse4.1") ? 3 : 0;
+}
+static int yuv_kernel(void) { pthread_once(&yuv_once, yuv_pick); return yuv_k; }
+
+static napi_value js_yuv709_kernel(napi_env env, napi_callback_info info) {
+  (void)info; napi_value v; CHECK(napi_create_string_utf8(env, NAMES[yuv_kernel()], NAPI_AUTO_LENGTH, &v)); return v;
+}
+
+static napi_value js_yuv709(napi_env env, napi_callback_info info) {
+  size_t argc = 4; napi_value argv[4]; CHECK(napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  void *src, *dst; size_t ns, nd; napi_typedarray_type ts, td; napi_value ab; size_t off; int32_t W, H;
+  double dW, dH;
+  if (argc < 4 || napi_get_typedarray_info(env, argv[0], &ts, &ns, &src, &ab, &off) != napi_ok || ts != napi_uint8_array
+      || napi_get_value_double(env, argv[1], &dW) != napi_ok || napi_get_value_double(env, argv[2], &dH) != napi_ok
+      || napi_get_typedarray_info(env, argv[3], &td, &nd, &dst, &ab, &off) != napi_ok || td != napi_uint8_array) THROW("yuv709(yuv: Uint8Array, W, H, rgb: Uint8Array)");
+  /* whole numbers only (as the WebAssembly wrapper): 8.5 is refused, not truncated */
+  if (!(dW >= 1 && dW <= 16384 && dH >= 1 && dH <= 16384) || dW != (double)(int32_t)dW || dH != (double)(int32_t)dH) THROW("yuv709: size");
+  W = (int32_t)dW; H = (int32_t)dH;
+  const size_t cw = ((size_t)W + 1) / 2, ch = ((size_t)H + 1) / 2, ny = (size_t)W * H;
+  if (ns < ny + 2 * cw * ch || nd < ny * 3) THROW("yuv709: buffer sizes");
+  static const Yuv709Fn fns[] = { NULL, yuv709_avx512, yuv709_avx2, yuv709_sse41 };
+  const int k = yuv_kernel();
+  if (!k) THROW("yuv709: this CPU has none of AVX-512, AVX2 or SSE4.1");
+  const uint8_t *y = src;
+  if (fns[k](y, y + ny, y + ny + cw * ch, W, H, dst)) THROW("out of memory");
+  return NULL;
+}
+
 static napi_value js_blob_size_f32(napi_env env, napi_callback_info info) {
   (void)info; napi_value v; CHECK(napi_create_double(env, (double)lipf_avx512_blob_size(), &v)); return v;
 }
@@ -189,7 +231,9 @@ NAPI_MODULE_INIT() {
     { "blobSizeF32", NULL, js_blob_size_f32, NULL, NULL, NULL, napi_default, NULL },
     { "sconv", NULL, js_sconv, NULL, NULL, NULL, napi_default, NULL },
     { "sconvKernel", NULL, js_sconv_kernel, NULL, NULL, NULL, napi_default, NULL },
+    { "yuv709", NULL, js_yuv709, NULL, NULL, NULL, napi_default, NULL },
+    { "yuv709Kernel", NULL, js_yuv709_kernel, NULL, NULL, NULL, napi_default, NULL },
   };
-  napi_define_properties(env, exports, 8, d);
+  napi_define_properties(env, exports, sizeof d / sizeof d[0], d);
   return exports;
 }

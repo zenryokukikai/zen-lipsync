@@ -376,11 +376,16 @@ async function fakePlayer(names, opts = {}) {
         watchdog: { kicks: 0, last: '' }, standbyPlaying: { speechFrames: 0 }, lastCheckAt: 0, lastFrameAt: 0, framesSeen: false, pausedByUser: false, watchdogTimer: null, cancelSwitch: null, timing: { frames: 0, inferMs: 0 } });
     }
   })())) p[k] = val;
+  // as the constructor does: the keep-alive on the (fake) context
+  const { AudioKeepAlive } = await import('../dist/runtime/audio-keepalive.js');
+  p.ctx.addEventListener = () => {}; p.ctx.removeEventListener = () => {}; p.ctx.suspend = async () => {};
+  p.keepAlive = new AudioKeepAlive(p.ctx, { pausedByUser: () => p.pausedByUser, speaking: () => p.speaking, hold: () => {}, release: () => {} });
+  p.silent = opts.silent ?? null;
   page.replaceChildren({ src: `/a/${names[0]}/${names[0]}.webm` }); page.load();
   page.inGesture = true; await page.play(); page.inGesture = false;
   p.watchVideo();
   const gesture = () => { for (const v of [page, standby]) if (v) v.inGesture = true; p.resume(); for (const v of [page, standby]) if (v) v.inGesture = false; };
-  const cleanup = () => { clearInterval(page.ticker); if (standby) clearInterval(standby.ticker); p.destroy?.call({ ...p, stop() {}, ctx: { close: async () => {} }, lips: {} }); if (p.watchdogTimer) clearInterval(p.watchdogTimer); };
+  const cleanup = () => { clearInterval(page.ticker); if (standby) clearInterval(standby.ticker); p.keepAlive.dispose(); p.destroy?.call({ ...p, stop() {}, ctx: { close: async () => {} }, lips: {}, keepAlive: { dispose() {} }, silent: null }); if (p.watchdogTimer) clearInterval(p.watchdogTimer); };
   return { p, page, standby, gesture, cleanup };
 }
 
@@ -499,3 +504,76 @@ test('DeltaCleaner: a small coloured change inside the box keeps its colour; the
     for (let c = 0; c < 3; c++) assert.ok(Math.abs(d[c * plane + i]) < 1e-4, `edge pixel ${i} channel ${c} faded to 0`);
   }
 });
+
+test('iOS silent element through the player: started by resume() (the gesture), paused by pause(), started again by resume(), destroyed with the player', async () => {
+  const calls = [];
+  const silent = { start: () => calls.push('start'), pause: () => calls.push('pause'), destroy: () => calls.push('destroy'), playing: false, stats: { plays: 0, refused: 0 } };
+  const { p, gesture, cleanup } = await fakePlayer(['normal'], { silent });
+  const { LipSyncPlayer } = await import('../dist/runtime/player.js');
+  try {
+    gesture();
+    assert.deepEqual(calls, ['start']);
+    p.pause();
+    assert.deepEqual(calls, ['start', 'pause']);
+    gesture();
+    assert.deepEqual(calls, ['start', 'pause', 'start']);
+    assert.equal(p.audioKeepAlive.silentElement.plays, 0);
+    LipSyncPlayer.prototype.destroy.call(Object.assign(Object.create(Object.getPrototypeOf(p)), p, { stop() {}, ctx: { close: async () => {} }, lips: {}, matte: null, keepAlive: { dispose() {} }, shown: { video: { pause() {}, removeAttribute() {}, replaceChildren() {}, remove() {} } }, standby: null, pageVideo: null, watchdogTimer: null }));
+    assert.equal(calls.at(-1), 'destroy');
+  } finally { cleanup(); }
+});
+
+test('watchdog: no kick while the keep-alive holds the video (an interruption during speech)', async () => {
+  const { p, page, gesture, cleanup } = await fakePlayer(['normal']);
+  try {
+    gesture();
+    Object.defineProperty(p.keepAlive, 'holding', { get: () => true });
+    page.pause();
+    p.lastFrameAt = performance.now() - 5000; p.lastCheckAt = performance.now(); p.framesSeen = true;
+    const kicks = p.watchdog.kicks;
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(p.watchdog.kicks, kicks);
+    assert.equal(page.paused, true);
+  } finally { cleanup(); }
+});
+test('platformSync: canvas on Windows (userAgentData.platform, else the user agent), auto elsewhere', async () => {
+  const { platformSync } = await import('../dist/browser/create.js');
+  const ua = {
+    winChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    winEdge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+    winFirefox: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+    winArm: 'Mozilla/5.0 (Windows NT 10.0; ARM64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    mac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    ipadDesktop: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+    ios: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+    android: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    linux: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    chromeos: 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  };
+  // Chromium (userAgentData)
+  assert.equal(platformSync({ userAgentData: { platform: 'Windows' }, userAgent: ua.winChrome }), 'canvas');
+  assert.equal(platformSync({ userAgentData: { platform: 'Windows' }, userAgent: ua.winEdge }), 'canvas', 'Edge');
+  assert.equal(platformSync({ userAgentData: { platform: 'Windows' }, userAgent: ua.winArm }), 'canvas', 'Windows on ARM');
+  assert.equal(platformSync({ userAgentData: { platform: 'windows' }, userAgent: '' }), 'canvas', 'any case');
+  assert.equal(platformSync({ userAgentData: { platform: 'macOS' }, userAgent: ua.mac }), 'auto');
+  assert.equal(platformSync({ userAgentData: { platform: 'Android' }, userAgent: ua.android }), 'auto');
+  assert.equal(platformSync({ userAgentData: { platform: 'Linux' }, userAgent: ua.linux }), 'auto');
+  assert.equal(platformSync({ userAgentData: { platform: 'Chrome OS' }, userAgent: ua.chromeos }), 'auto');
+  assert.equal(platformSync({ userAgentData: { platform: 'macOS' }, userAgent: ua.winChrome }), 'auto', 'userAgentData decides when it has a platform');
+  assert.equal(platformSync({ userAgentData: { platform: '' }, userAgent: ua.winChrome }), 'canvas', 'an empty platform falls back to the user agent');
+  // no userAgentData (Firefox, Safari): the user agent
+  assert.equal(platformSync({ userAgent: ua.winFirefox }), 'canvas', 'Firefox on Windows');
+  assert.equal(platformSync({ userAgent: ua.winArm }), 'canvas');
+  assert.equal(platformSync({ userAgent: ua.ipadDesktop }), 'auto', 'iPadOS desktop user agent (says Macintosh)');
+  assert.equal(platformSync({ userAgent: ua.ios }), 'auto');
+  assert.equal(platformSync({ userAgent: ua.linux }), 'auto');
+  // no navigator (SSR, workers) or nothing known
+  assert.equal(platformSync(undefined), 'auto');
+  assert.equal(platformSync({}), 'auto');
+});
+
+test('create(): an invalid sync (incl. null) is refused before anything else; the page\'s sync wins over the platform default', async () => {
+  const { create } = await import('../dist/browser/create.js');
+  const container = { appendChild() {}, append() {} };
+  for (const sync of ['vid', null, 1, 'CANVAS']) {
+    await assert.rejects(create({ avatar: 'a/avatar.json', container, sync }), (e) => e.name === 'OptionsError' && /"sync" must be/.test(e.message), `sync ${String(sync)}`);

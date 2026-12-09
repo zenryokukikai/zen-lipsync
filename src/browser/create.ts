@@ -5,7 +5,7 @@ import { Emitter } from '../core/events.js';
 import { resolveOptions } from '../core/options.js';
 import type { AvatarEvents, AvatarHandle, CreateOptions, PreparedSpeech, SpeechAudio } from '../core/types.js';
 import { requestGpuAdapter } from '../runtime/avatar.js';
-import { LipSyncPlayer, type SpeechPlan, type SpeechStartTime } from '../runtime/player.js';
+import { LipSyncPlayer, type PatchSync, type SpeechPlan, type SpeechStartTime } from '../runtime/player.js';
 
 /** How the picture fills its box: 'contain' shows the whole frame (letterboxed when the box has another shape), 'cover' fills the box and crops. */
 export type AvatarFit = 'contain' | 'cover';
@@ -20,6 +20,13 @@ export interface BrowserCreateOptions extends CreateOptions {
   container: HTMLElement;
   /** Default 'contain'. */
   fit?: AvatarFit;
+  /**
+   * How a mouth patch is paired with the video frame on screen. 'canvas' draws the video frame into the canvas too, so
+   * both come from one image. Default: 'canvas' on Windows, where the browser can show the <video> with other colours
+   * than the canvas (Chrome's GPU video processing: the mouth looked bluish on a GeForce RTX 4070); 'auto' elsewhere
+   * (chosen on the device). A value given here always wins. With `matte`, 'canvas' is always used.
+   */
+  sync?: PatchSync;
   /**
    * Cut-out: the file name of a stacked matte video in every idle loop's pack directory (top half: the frame with the
    * background's colour taken out, bottom half: the person's matte, same frames and frame rate as the idle video). The
@@ -40,16 +47,35 @@ export function avatarLayout(fit: AvatarFit, frameW: number, frameH: number): { 
   };
 }
 
+/** The navigator fields platformSync reads (userAgentData is Chromium only). Internal: not exported from the package. */
+export interface SyncPlatformInfo { userAgentData?: { platform?: string } | undefined; userAgent?: string | undefined }
+
+/**
+ * create()'s sync when the page gives none: 'canvas' on Windows (userAgentData.platform when it has one, else the user
+ * agent string), 'auto' elsewhere and where there is no navigator. On Windows the <video> element can go through the
+ * GPU's video processing, which the mouth canvas does not get, so 'auto' / 'video' / 'next' can show the mouth in other
+ * colours than the face; 'canvas' draws both from the same decoded frame. Not checked on a Windows machine with an
+ * NVIDIA GPU. Internal (tests import it from dist/browser/create.js); not exported from the package.
+ */
+export function platformSync(nav: SyncPlatformInfo | undefined): PatchSync {
+  const platform = nav?.userAgentData?.platform;
+  const windows = typeof platform === 'string' && platform !== '' ? /^windows$/i.test(platform) : /\bWindows\b/i.test(nav?.userAgent ?? '');
+  return windows ? 'canvas' : 'auto';
+}
+
 /**
  * Loads an avatar and starts its idle loop in container. Rejects with WebGPUUnavailableError when the browser has no
  * WebGPU, OptionsError on invalid options, AvatarPackError when the avatar's files are missing or invalid.
  */
 export async function create(options: BrowserCreateOptions): Promise<AvatarHandle> {
-  const { container, fit = 'contain', matte, ...rest } = (options ?? {}) as Partial<BrowserCreateOptions>;
+  const { container, fit = 'contain', matte, sync: syncOption, ...rest } = (options ?? {}) as Partial<BrowserCreateOptions>;
   if (matte !== undefined && (typeof matte !== 'string' || !/^[\w.-]+$/.test(matte))) throw new OptionsError('create(): "matte" must be a file name in the idle loop\'s directory');
   const o = resolveOptions(rest);
   if (!container || typeof (container as HTMLElement).appendChild !== 'function') throw new OptionsError('create(): "container" must be an HTML element');
   if (fit !== 'contain' && fit !== 'cover') throw new OptionsError('create(): "fit" must be \'contain\' or \'cover\'');
+  if (syncOption !== undefined && !(['auto', 'video', 'next', 'canvas'] as const).includes(syncOption)) throw new OptionsError('create(): "sync" must be \'auto\', \'video\', \'next\' or \'canvas\'');
+  // the page's sync always wins; without one, 'canvas' on Windows, 'auto' elsewhere (platformSync)
+  const sync: PatchSync = syncOption ?? platformSync(typeof navigator === 'undefined' ? undefined : navigator as SyncPlatformInfo);
   await requestGpuAdapter();
   const t0 = performance.now();
   // the frame size is not known before the pack loads: a 16:9 box until then, set exactly once the player has it
@@ -71,7 +97,7 @@ export async function create(options: BrowserCreateOptions): Promise<AvatarHandl
   let player: LipSyncPlayer;
   try {
     player = await LipSyncPlayer.create(o.avatar, video, canvas, {
-      weights: o.weights, idle: o.idle, ...(matte && out ? { matte: { file: matte, output: out } } : {}),
+      weights: o.weights, idle: o.idle, sync, ...(matte && out ? { matte: { file: matte, output: out } } : {}),
       onBytes: (n) => { loaded += n; o.onProgress({ loadedBytes: loaded, file: '' }); },
     });
   } catch (e) {

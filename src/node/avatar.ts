@@ -16,7 +16,7 @@ import type { AvatarHandle, PreparedSpeech, SpeechAudio } from '../core/types.js
 import type { AvatarSet } from '../core/pack.js';
 import { NodeCompositor } from './compositor.js';
 import type { NodePack } from './pack.js';
-import { spawnEncoder } from './ffmpeg.js';
+import { encodeFromRgbFilter, spawnEncoder } from './ffmpeg.js';
 import type { FrameKernel } from './frame-model.js';
 import type { SpeechPrep } from './index.js';
 
@@ -388,7 +388,7 @@ class Encoder {
   private start(rate: number): void {
     this.rate = rate;
     const k = this.kind;
-    const vf = [`scale=${this.o.width ? `${this.o.width}:-2` : 'iw:ih'}:out_color_matrix=bt709:out_range=tv`];
+    const vf = encodeFromRgbFilter({ width: this.o.width });
     const h264 = ['-c:v', 'libx264', '-preset', k === 'fmp4' ? 'veryfast' : 'medium', '-crf', String(this.o.crf ?? 20), '-pix_fmt', 'yuv420p', '-g', '50',
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '128k'];
     const vp9 = ['-c:v', 'libvpx-vp9', '-crf', String(this.o.crf ?? 32), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-g', '50', '-pix_fmt', 'yuv420p',
@@ -397,7 +397,7 @@ class Encoder {
     // video would wait for audio that is only written along with the next frames (a deadlock)
     const raw = ['-probesize', '32', '-analyzeduration', '0'];
     const args = [...raw, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${this.W}x${this.H}`, '-r', String(FPS), '-thread_queue_size', '64', '-i', 'pipe:0',
-      ...raw, '-f', 'f32le', '-ar', String(rate), '-ac', '1', '-thread_queue_size', '1024', '-i', 'pipe:3', '-vf', vf.join(','), '-shortest'];
+      ...raw, '-f', 'f32le', '-ar', String(rate), '-ac', '1', '-thread_queue_size', '1024', '-i', 'pipe:3', '-vf', vf, '-shortest'];
     if (k === 'mp4') args.push(...h264, '-movflags', '+faststart', '-y', this.o.file!);
     else if (k === 'webm') args.push(...vp9, '-y', this.o.file!);
     else if (k === 'fmp4') args.push(...h264, '-tune', 'zerolatency', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
@@ -446,7 +446,7 @@ class JpegEncoder {
   private readonly closed: Promise<void>;
   constructor(ffmpeg: string, W: number, H: number, width?: number) {
     this.p = spawnEncoder(ffmpeg, ['-probesize', '32', '-analyzeduration', '0', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-r', String(FPS), '-i', 'pipe:0',
-      ...(width ? ['-vf', `scale=${width}:-2`] : []), '-c:v', 'mjpeg', '-q:v', '4', '-pix_fmt', 'yuvj420p', '-f', 'image2pipe', 'pipe:1']);
+      '-vf', encodeFromRgbFilter({ width, jpeg: true }), '-c:v', 'mjpeg', '-q:v', '4', '-pix_fmt', 'yuvj420p', '-f', 'image2pipe', 'pipe:1']);
     this.p.stdout!.on('data', (d: Buffer) => {
       this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
       for (;;) {

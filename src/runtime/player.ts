@@ -15,6 +15,7 @@ import { browserPackSource } from './pack-source.js';
 import { WGSL_MAX_BATCH } from './wgsl.js';
 import { applyStrength, patchStrength } from '../core/patch-strength.js';
 import { MatteOutput } from './matte.js';
+import { AudioKeepAlive, SilentMediaElement, resumable, silentElementWanted, type KeepAliveStats } from './audio-keepalive.js';
 
 export interface FrameTiming {
   /** Frames drawn so far and the inference time per frame (ms, batch time / frames). */
@@ -304,6 +305,36 @@ export class LipSyncPlayer {
     canvas.width = W;
     canvas.height = H;
     this.ctx = new AudioContext();
+    // iOS: the element goes next to the page's video (an <audio> without controls takes no space); removed on destroy()
+    if (silentElementWanted()) this.silent = new SilentMediaElement(this.ctx, video.parentElement ?? (typeof document !== 'undefined' ? document.body : null));
+    this.keepAlive = new AudioKeepAlive(this.ctx, {
+      pausedByUser: () => this.pausedByUser,
+      speaking: () => this.speaking,
+      // the mouth is drawn against the audio clock, which stops with the context: the video waits for it (and goes on
+      // from the same frame when the sound does), so the sound and the mouth stay together
+      hold: () => { this.shown.video.pause(); },
+      release: () => { if (!this.pausedByUser && this.shown.video.paused) void this.shown.video.play().catch(() => undefined); },
+      // the silent element may be paused by the same interruption: started again with the context
+      running: () => this.playSilent(),
+      // stopped for 10 s during speech (a call, ...): the rest of it could not be in step with the video; dropped
+      holdTimedOut: () => this.stop(),
+    });
+  }
+
+  /** Resumes the AudioContext after the browser's audio interruptions (audio-keepalive.ts). */
+  private readonly keepAlive: AudioKeepAlive;
+  /** iOS: a silent stream kept playing in an <audio> element so the voice stays audible after the page stops its mic. */
+  private readonly silent: SilentMediaElement | null = null;
+
+  /** The AudioContext's state changes and resumes after interruptions (audio-keepalive.ts). */
+  get audioKeepAlive(): Readonly<KeepAliveStats> & { state: string; silentElement: { playing: boolean; plays: number; refused: number } | null } {
+    return { ...this.keepAlive.stats, recent: [...this.keepAlive.stats.recent], state: String(this.ctx.state),
+      silentElement: this.silent ? { playing: this.silent.playing, ...this.silent.stats } : null };
+  }
+
+  /** iOS: (re)starts the silent element (in a gesture the first time; the browser then lets it play). */
+  private playSilent(): void {
+    if (!this.pausedByUser) this.silent?.start();
   }
 
   /** How wide the mouth opens (core/mouth-open.ts); null = unchanged. Set by the handle (create() / setMouthOpen). */
@@ -388,7 +419,11 @@ export class LipSyncPlayer {
       const p = v.play();
       if (p) p.then(() => { if (this.standby === sb && !this.switching) v.pause(); }, () => undefined);
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined);
+    // the context from any state but running / closed ('suspended', or WebKit's 'interrupted': its audio session changed,
+    // e.g. the page stopped its microphone), here in the user's gesture where the browser lets it start (the keep-alive
+    // calls ctx.resume() synchronously)
+    this.playSilent();
+    this.keepAlive.resumeFromGesture();
   }
 
   /** A loop other than the shown one (the first such loop: the one a switch most likely goes to). */
@@ -403,6 +438,8 @@ export class LipSyncPlayer {
     this.shown.video.pause();
     this.standby?.video.pause();
     if (this.ctx.state === 'running') void this.ctx.suspend().catch(() => undefined);
+    this.silent?.pause();
+    this.keepAlive.paused();
     this.drawStill();
   }
 
@@ -429,6 +466,8 @@ export class LipSyncPlayer {
     this.watchdogTimer = null;
     // the page's own <video> stays (emptied); the one the SDK added is removed (either may be the shown one by now)
     for (const sc of [this.shown, this.standby]) { if (!sc) continue; sc.video.pause(); sc.video.removeAttribute('src'); sc.video.replaceChildren(); if (sc.video !== this.pageVideo) sc.video.remove(); }
+    this.keepAlive.dispose();
+    this.silent?.destroy();
     void this.ctx.close().catch(() => undefined);
     this.matte?.destroy();
     (this.lips as { destroy?: () => void }).destroy?.();
@@ -485,7 +524,7 @@ export class LipSyncPlayer {
     this.lastCheckAt = now;
     // the timer itself came late: the main thread was busy (the frame callbacks were held by the same work), not the video
     if (sinceCheck > 2 * WATCHDOG_CHECK_MS) { this.lastFrameAt = now; return; }
-    if (!this.framesSeen || this.pausedByUser || this.switching || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) { this.lastFrameAt = performance.now(); return; }
+    if (!this.framesSeen || this.pausedByUser || this.switching || this.keepAlive.holding || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) { this.lastFrameAt = performance.now(); return; }
     if (performance.now() - this.lastFrameAt < WATCHDOG_MS) return;
     const v = this.shown.video;
     this.watchdog.kicks++;
@@ -544,7 +583,10 @@ export class LipSyncPlayer {
    * about 2 s) after resume(), and the sound's start time is planned on that clock against the video's.
    */
   private async audioRunning(): Promise<void> {
-    if (this.ctx.state !== 'running') await this.ctx.resume();
+    if (this.ctx.state === 'closed') throw new Error('the player was destroyed');
+    // synchronously, still in the page's gesture when speak() is called from one
+    this.playSilent();
+    if (resumable(this.ctx.state)) await this.ctx.resume();
     const t = this.ctx.currentTime;
     for (let i = 0; i < 100 && this.ctx.currentTime === t; i++) await new Promise((r) => setTimeout(r, 20));
   }
@@ -624,7 +666,8 @@ export class LipSyncPlayer {
    * playing. Resolves when the sound ends (or on stop()). onStart: called when the sound is scheduled.
    */
   async play(plan: SpeechPlan, onStart?: (t: SpeechStartTime) => void): Promise<void> {
-    if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+    this.playSilent();
+    if (resumable(this.ctx.state)) void this.ctx.resume().catch(() => undefined);
     const gen = await this.takeOver();
     const t0 = performance.now();
     const loop = this.shownLoop;
@@ -816,6 +859,8 @@ export class LipSyncPlayer {
     if (prev) this.prevClips.push(prev);
     this.clip = clip;
     source.start(soundAt);
+    // stopped already (an interruption while the speech was prepared sends no later state change): hold the video now
+    this.keepAlive.speechStarted();
     return clip;
   }
 
@@ -837,6 +882,7 @@ export class LipSyncPlayer {
     this.speakGen++;
     const all = [...this.prevClips, ...(this.clip ? [this.clip] : [])];
     this.prevClips = [];
+    this.keepAlive.speechOver();
     if (!all.length) return;
     this.clip = null;
     for (const c of all) {

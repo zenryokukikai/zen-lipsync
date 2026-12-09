@@ -45,15 +45,15 @@ npm レジストリには公開していません。GitHub から指定します
 
 ```sh
 # npm
-npm i github:zenryokukikai/zen-lipsync#v1.5.0
+npm i github:zenryokukikai/zen-lipsync#v1.6.2
 # pnpm
-pnpm add github:zenryokukikai/zen-lipsync#v1.5.0
+pnpm add github:zenryokukikai/zen-lipsync#v1.6.2
 # yarn
-yarn add github:zenryokukikai/zen-lipsync#v1.5.0
+yarn add github:zenryokukikai/zen-lipsync#v1.6.2
 ```
 
-- `#v1.5.0` はタグまたはコミットハッシュで固定してください。
-- 同梱のアバター 1.2.0（`zen-lipsync-avatars#v1.2.0`、口を描くモデル）は SDK 1.5.0 以降で読めます。1.4.0 以前の SDK は読み込みを止めます（エラー「version 1 or 2」）。前のアバター 1.1.4 は 1.5.0 でもそのまま使えます。
+- `#v1.6.2` はタグまたはコミットハッシュで固定してください。
+- 同梱のアバター 1.3.0（`zen-lipsync-avatars#v1.3.0`、口を描くモデル）は SDK 1.6.2 以降で使ってください（1.5.x でも読み込めますが、Node で描くと口元が待機映像より少し明るく見えることがあります）。1.4.0 以前の SDK は読み込みを止めます（エラー「version 1 or 2」）。
 - Node.js 26.12.1（`.mise.toml` で固定、`mise install`）。
 - アバターパックは同梱されません。zen-lipsync-avatars を配置して `avatar` / `assetsPath` / `assetsBaseUrl` で指定します。
 - TTS 連携には `github:zenryokukikai/zen-tts#v1.2.0` を追加します。
@@ -103,7 +103,7 @@ React：`<ZenLipSync avatar="/avatars/marine/avatar.json" onReady={(avatar) => a
 
 | API | 説明 |
 |---|---|
-| `create({ container, avatar, fit?, weights?, idle?, onProgress? })` | アバターを読み込み、待機映像を流し始めます。`fit`：`'contain'`（既定）・`'cover'`。`weights`：`'i8'`（既定）・`'f32'`・`'i8q'`。 |
+| `create({ container, avatar, fit?, weights?, idle?, sync?, onProgress? })` | アバターを読み込み、待機映像を流し始めます。`fit`：`'contain'`（既定）・`'cover'`。`weights`：`'i8'`（既定）・`'f32'`・`'i8q'`。`sync`：口元を待機映像のどのコマに合わせるか（`'auto'`・`'video'`・`'next'`・`'canvas'`）。指定しないとき、Windows では `'canvas'`（顔と口元を同じ 1 コマから描く。Windows のブラウザは `<video>` を GPU の映像処理を通して表示することがあり、口元だけ色が違って見えることがあるため）、それ以外では `'auto'`。話し始めに引っかかりが見えるページは `sync: 'auto'` を指定できます。 |
 | `speak(audio)` / `speakStream(chunks)` | 話させます。鳴り終わると解決します。`speakStream` は届いた順につなげて話します。 |
 | `prepare(audio)` / `play(prepared)` | 前もって準備し、決めた時刻にすぐ鳴らします（下の「決めた時刻に話させる」）。 |
 | `setIdle(name)` | 待機映像を切り替えます（話していない間だけ。似たフレームで 0.3 秒のクロスフェード）。 |
@@ -185,7 +185,7 @@ r.destroy();
 Node.js 26.12.1+、CPU のみ（GPU 不使用）。
 
 **必要なもの**
-- **ffmpeg**：待機映像の読み込みと動画の書き出しに使います。`PATH` のものを使います（`apt install ffmpeg` など）。別の場所なら `ffmpegPath` か環境変数 `ZEN_LIPSYNC_FFMPEG`。
+- **ffmpeg**：待機映像の読み込みと動画の書き出しに使います。`PATH` のものを使います（`apt install ffmpeg` など）。別の場所なら `ffmpegPath` か環境変数 `ZEN_LIPSYNC_FFMPEG`。待機映像の色（BT.709）は、ffmpeg が読んだ画素を SDK が RGB に変えます（ネイティブ版、無ければ WebAssembly）。
 - **ネイティブ版（任意、おすすめ）**：linux-x64 なら `pnpm run build:native`（`native/node/build.sh`）でネイティブ版を作れます（gcc が必要）。既定の float32（ブラウザと同じ画質）はネイティブ版で動きます。作らない場合と、ほかの OS は WebAssembly 版の int8 で動きます。
 - アバターのファイル（zen-lipsync-avatars を clone したディレクトリ、または配信している URL）。
 
