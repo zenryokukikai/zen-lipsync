@@ -116,7 +116,8 @@ export async function create(options: BrowserCreateOptions): Promise<AvatarHandl
   return new BrowserAvatar(player, box, performance.now() - t0, loaded);
 }
 
-class BrowserAvatar implements AvatarHandle {
+/** The handle create() returns. Internal (tests import it from dist/browser/create.js); not exported from the package. */
+export class BrowserAvatar implements AvatarHandle {
   readonly backend = 'webgpu' as const;
   private readonly events = new Emitter();
   private destroyed = false;
@@ -221,7 +222,10 @@ class BrowserAvatar implements AvatarHandle {
 
   destroy(): void {
     if (this.destroyed) return;
-    this.stop();
+    // the speech in progress ends as interrupted; player.destroy() stops it after disposing the keep-alive (a stop()
+    // here first would let the keep-alive play a held video again just before it is torn down)
+    this.streamGen++;
+    this.events.emit('_stop', {});
     this.destroyed = true;
     this.player.destroy();
     this.box.remove();

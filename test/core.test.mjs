@@ -582,3 +582,45 @@ test('create(): an invalid sync (incl. null) is refused before anything else; th
   const src = readFileSync(new URL('../src/browser/create.ts', import.meta.url), 'utf8');
   assert.match(src, /const sync: PatchSync = syncOption \?\? platformSync\(/);
 });
+
+/** A player stand-in for the avatar handle: speak() resolves when its sound ends (stop() or destroy()). */
+function handlePlayer() {
+  let end = null;
+  const pl = {
+    onDropped: null, stops: 0, destroyed: 0, order: [],
+    speak(_pcm, _sr, onStart) { onStart?.({}); return new Promise((r) => { end = r; }); },
+    stop() { pl.stops++; pl.order.push('stop'); end?.(); end = null; },
+    destroy() { pl.destroyed++; pl.order.push('destroy'); end?.(); end = null; },
+  };
+  return pl;
+}
+
+test('handle: a speech the player drops (onDropped) ends with speechend { interrupted: true }', async () => {
+  const { BrowserAvatar } = await import('../dist/browser/create.js');
+  const pl = handlePlayer();
+  const h = new BrowserAvatar(pl, { remove() {} }, 0, 0);
+  const ends = [];
+  h.on('speechend', (e) => ends.push(e));
+  const speaking = h.speak({ pcm: new Float32Array(2400), sampleRate: 24000 });
+  await new Promise((r) => setTimeout(r, 0));
+  pl.onDropped();
+  await speaking;
+  assert.deepEqual(ends, [{ interrupted: true }]);
+  assert.equal(pl.stops, 1);
+  h.destroy();
+});
+
+test('handle: destroy() does not stop() the player before destroying it (the keep-alive is disposed first)', async () => {
+  const { BrowserAvatar } = await import('../dist/browser/create.js');
+  const pl = handlePlayer();
+  let removed = 0;
+  const h = new BrowserAvatar(pl, { remove() { removed++; } }, 0, 0);
+  const speaking = h.speak({ pcm: new Float32Array(2400), sampleRate: 24000 });
+  await new Promise((r) => setTimeout(r, 0));
+  h.destroy();
+  await speaking;
+  assert.deepEqual(pl.order, ['destroy']);
+  assert.equal(removed, 1);
+  h.destroy();
+  assert.equal(pl.destroyed, 1);
+});
