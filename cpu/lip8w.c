@@ -9,6 +9,9 @@
 #include <string.h>
 #include <math.h>
 #include <emscripten/emscripten.h>
+#if defined(_WIN32)
+#include "../native/node/port.h"  // the native build on Windows (clang-cl): aligned_alloc
+#endif
 
 typedef struct { int O, C, zx, zy, K, OV, C2; float sx, sy; const int8_t *w; const float *sw; const int32_t *bq;
                  int16_t *wp; int32_t *biasc; float *mult; } L8;

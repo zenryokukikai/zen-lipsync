@@ -1,8 +1,10 @@
 // The frame model on the CPU for Node, two precisions:
 // - 'float32': the WebGPU frame model's arithmetic on its weights (frame.i8.wgw dequantised at load, as the browser,
-//   or frame.wgw), native only (native/x86/lipf.c: AVX-512F > AVX2+FMA, linux-x64). Same output as the browser.
-// - 'int8': frame.lip8 (int8 weights and int8 activations), native (AVX-512 VNNI > AVX2 > SSE4.1) or the WebAssembly
-//   SIMD128 build (cpu/lip8w.wasm, any platform). Faster; its rounding shows as fine grain on some avatars.
+//   or frame.wgw), native only (native/x86/lipf.c: AVX-512F > AVX2+FMA on linux-x64, darwin-x64 and win32-x64,
+//   NEON on linux-arm64 and darwin-arm64). Same output as the browser.
+// - 'int8': frame.lip8 (int8 weights and int8 activations), native (AVX-512 VNNI > AVX2 > SSE4.1 on x86-64, NEON on
+//   aarch64) or the WebAssembly SIMD128 build (cpu/lip8w.wasm, any platform). Faster; its rounding shows as fine grain
+//   on some avatars.
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +16,8 @@ import { dequantFrameI8, parseF32Weights, parseI8Weights } from '../core/frame-w
 export type NodeBackend = 'auto' | 'cpu-native' | 'cpu-wasm';
 /** Arithmetic of the frame model: 'float32' (as the browser) or 'int8' (faster, coarser). */
 export type FramePrecision = 'float32' | 'int8';
-/** The kernel actually used: float32 'avx512-f32' | 'avx2-f32'; int8 'avx512' | 'avx2' | 'sse41' (native) or 'wasm'. */
-export type FrameKernel = 'avx512-f32' | 'avx2-f32' | 'avx512' | 'avx2' | 'sse41' | 'wasm';
+/** The kernel actually used: float32 'avx512-f32' | 'avx2-f32' | 'neon-f32'; int8 'avx512' | 'avx2' | 'sse41' | 'neon' (native) or 'wasm'. */
+export type FrameKernel = 'avx512-f32' | 'avx2-f32' | 'neon-f32' | 'avx512' | 'avx2' | 'sse41' | 'neon' | 'wasm';
 
 const FEAT = 32 * 20 * 44;
 const Z = 640;
@@ -25,13 +27,17 @@ interface Addon {
   init(w: Uint8Array, kernel?: string): FrameKernel;
   run(feat: Float32Array, z: Float32Array, out: Float32Array): void;
   supported(): string[];
-  createF32(blob: Float32Array, kernel?: string): { model: unknown; kernel: 'avx512' | 'avx2' };
+  createF32(blob: Float32Array, kernel?: string): { model: unknown; kernel: 'avx512' | 'avx2' | 'neon' };
   runF32(model: unknown, feat: Float32Array, z: Float32Array, out: Float32Array): void;
   blobSizeF32(): number;
   sconv?(x: Float32Array, w: Float32Array, b: Float32Array, C: number, T: number, dil: number, r: Float32Array | null, y: Float32Array): void;
-  /** The kernel sconv runs ('avx512' | 'avx2'), '' when the CPU has neither. */
+  /** The kernel sconv runs ('avx512' | 'avx2' | 'neon'), '' when the CPU has none. */
   sconvKernel?(): string;
 }
+
+/** Kernel names ZEN_LIPSYNC_KERNEL may force, per architecture (the native addon's tables, native/node/addon.c). */
+const F32_KERNELS: Partial<Record<string, readonly string[]>> = { x64: ['avx512', 'avx2'], arm64: ['neon'] };
+const I8_KERNELS: Partial<Record<string, readonly string[]>> = { x64: ['avx512', 'avx2', 'sse41'], arm64: ['neon'] };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -89,13 +95,15 @@ function addon(): Addon {
 }
 
 /**
- * The float32 frame model (native only). blob: frameF32Blob(). ZEN_LIPSYNC_KERNEL=avx512|avx2 forces a kernel.
+ * The float32 frame model (native only). blob: frameF32Blob(). ZEN_LIPSYNC_KERNEL forces a kernel this architecture has
+ * (x86-64 avx512|avx2, arm64 neon); any other value means auto.
  */
 export function loadFrameModelF32(blob: Float32Array): FrameModel {
   const a = addon();
   if (typeof a.createF32 !== 'function') throw new Error('the native addon has no float32 frame model (rebuild it: native/node/build.sh)');
   const want = process.env['ZEN_LIPSYNC_KERNEL'];
-  const r = a.createF32(blob, want === 'avx512' || want === 'avx2' ? want : 'auto');
+  // only a name this architecture has: config shared across x86-64 and arm64 hosts falls back to 'auto' elsewhere
+  const r = a.createF32(blob, want && F32_KERNELS[process.arch]?.includes(want) ? want : 'auto');
   return new NativeF32Frame(a, r.model, `${r.kernel}-f32`);
 }
 
@@ -152,14 +160,15 @@ export async function wasmSentenceConv(): Promise<NativeSentenceConv> {
 }
 
 /**
- * Loads the int8 frame model (frame.lip8). 'cpu-native' (or ZEN_LIPSYNC_KERNEL=avx512|avx2|sse41 to force a kernel)
+ * Loads the int8 frame model (frame.lip8). 'cpu-native' (or ZEN_LIPSYNC_KERNEL=avx512|avx2|sse41 on x86-64, neon on arm64, to force a kernel)
  * fails when the addon is missing; 'auto' falls back to WebAssembly.
  */
 export async function loadFrameModel(weights: ArrayBuffer, backend: NodeBackend): Promise<FrameModel> {
   if (backend !== 'cpu-wasm') {
     try {
       const a = addon();
-      const kernel = a.init(new Uint8Array(weights), process.env['ZEN_LIPSYNC_KERNEL'] ?? 'auto');
+      const want = process.env['ZEN_LIPSYNC_KERNEL'];
+      const kernel = a.init(new Uint8Array(weights), want && I8_KERNELS[process.arch]?.includes(want) ? want : 'auto');
       return new NativeFrame(a, kernel);
     } catch (e) {
       if (backend === 'cpu-native') throw e;

@@ -5,7 +5,7 @@
 ## 入れ方
 
 ```sh
-npm i github:zenryokukikai/zen-lipsync#v1.6.2 github:zenryokukikai/zen-lipsync-avatars#v1.3.0
+npm i github:zenryokukikai/zen-lipsync#v1.7.0 github:zenryokukikai/zen-lipsync-avatars#v1.3.0
 npm i github:zenryokukikai/zen-tts#v1.2.0     # 文章を話させるとき
 ```
 

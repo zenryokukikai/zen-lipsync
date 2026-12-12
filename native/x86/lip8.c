@@ -14,6 +14,9 @@
 #include <stdint.h>
 #include <math.h>
 #include <time.h>
+#if defined(_WIN32)
+#include "../node/port.h"  // clang-cl: aligned_alloc, __thread, clock_gettime
+#endif
 #ifdef LIP8_LIB
 #define LIP_TLS __thread
 #else
@@ -192,13 +195,22 @@ static void gemm8(const L8 *L, const uint8_t *x, uint8_t *y) {
 
 // ---- the whole frame model ----
 static LIP_TLS Act Fq; static LIP_TLS Act A_in, X0, S1, B0, S2, Dd, Ee, S3, Gg, S4, Ii, Jj, S5, Ll, S6, Nn, O2, S7, Qq, Rr, U1, Tt, U2, Vv;
+#if defined(_WIN32)
+// Windows: thread-local data does not promise 64-byte alignment, so these four live in one aligned block per thread
+// (made in setup(), which each thread runs on first use); every access to them is unaligned-safe anyway
+static LIP_TLS uint8_t *zq, *g0, *g0s, *z8;
+#else
 static LIP_TLS uint8_t zq[640] __attribute__((aligned(64))), g0[256] __attribute__((aligned(64))), g0s[256] __attribute__((aligned(64))), z8[7040] __attribute__((aligned(64)));
+#endif
 static double tacc[8];
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static int prof;
 #define T(k) do { if (prof) { double t2 = now(); tacc[k] += t2 - t1; t1 = t2; } } while (0)
 
 static void setup(void) {
+#if defined(_WIN32)
+  uint8_t *zb = amalloc(640 + 256 + 256 + 7040); zq = zb; g0 = zb + 640; g0s = zb + 896; z8 = zb + 1152;
+#endif
   A_in = mkact(20, 44, 40, Ls[0].zx); X0 = mkact(20, 44, 64, 0); S1 = mkact(20, 44, 64, Ls[1].zx); B0 = mkact(20, 44, 64, 0);
   S2 = mkact(20, 44, 64, Ls[2].zx); Dd = mkact(20, 44, 64, 0); Ee = mkact(20, 44, 64, 0); S3 = mkact(20, 44, 64, Ls[3].zx);
   Gg = mkact(20, 44, 64, 0); S4 = mkact(20, 44, 64, Ls[4].zx); Ii = mkact(20, 44, 64, 0); Jj = mkact(20, 44, 64, 0);

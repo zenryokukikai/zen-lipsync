@@ -1,16 +1,27 @@
 // lipf.c - ZEN-LipSync frame model on the CPU in float32: the WebGPU frame model's arithmetic (src/runtime/wgsl.ts,
 // buildFrame) on the same weights (frame.i8.wgw dequantised once at load, or frame.wgw), one thread per call.
-// Built twice by native/node/build.sh: with -mavx512f (lipf_avx512_*) and with -mavx2 -mfma (lipf_avx2_*).
+// Built by native/node/build.sh: on x86-64 twice, with -mavx512f (lipf_avx512_*) and with -mavx2 -mfma (lipf_avx2_*);
+// on aarch64 once, with NEON (lipf_neon_*). Every kernel does the same float32 operations in the same order (one fused
+// multiply-add per weight, taps then input channels), so they give the same bytes.
 // Activations are NHWC. Each 3x3 conv reads a zero-bordered copy of its input with the input activation applied
 // (none / SiLU / ReLU) and writes its raw output (+ the residual), or for the up-sampling layers DepthToSpace(2, CRD)
 // directly: their output channels are reordered at load so that a vector holds one sub-pixel of consecutive channels.
 // The last layer (8 -> 3 channels, times 64 times the window) runs on 8 planes, vectorised along x.
 // Weights are read only after create(); the scratch buffers are per thread, so run() may be called from several
 // threads at once, also on different models.
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include "../node/port.h"  // clang-cl: posix_memalign, __thread, ZL_AFREE
+#else
+#define ZL_AFREE free
+#endif
 
 #if defined(__AVX512F__)
 #define VW 16
@@ -46,10 +57,31 @@ typedef __m256 V;
 #define VFLOOR(a) _mm256_floor_ps(a)
 #define VPOW2(n) _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvttps_epi32(n), _mm256_set1_epi32(127)), 23))
 #define KNAME(x) lipf_avx2_##x
+#elif defined(__aarch64__)
+#define VW 4
+typedef float32x4_t V;
+#define VLD(p) vld1q_f32(p)
+#define VST(p, v) vst1q_f32(p, v)
+#define VSET1(x) vdupq_n_f32(x)
+#define VZERO() vdupq_n_f32(0.0f)
+#define VFMA(a, b, c) vfmaq_f32(c, a, b)
+#define VADD(a, b) vaddq_f32(a, b)
+#define VSUB(a, b) vsubq_f32(a, b)
+#define VMUL(a, b) vmulq_f32(a, b)
+#define VDIV(a, b) vdivq_f32(a, b)
+#define VMAX(a, b) vmaxq_f32(a, b)
+#define VMIN(a, b) vminq_f32(a, b)
+#define VFLOOR(a) vrndmq_f32(a)
+#define VPOW2(n) vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(vcvtq_s32_f32(n), vdupq_n_s32(127)), 23))
+#define KNAME(x) lipf_neon_##x
 #else
-#error "build with -mavx512f, or -mavx2 -mfma"
+#error "build with -mavx512f, or -mavx2 -mfma (x86-64), or for aarch64"
 #endif
+#if defined(_WIN32)
+#define EXPORT
+#else
 #define EXPORT __attribute__((visibility("default")))
+#endif
 
 enum { A_NONE, A_SILU, A_RELU };
 enum { M_STORE, M_D2S };
@@ -89,9 +121,9 @@ static size_t blob_size(void) {
 
 EXPORT void KNAME(destroy)(LipF *m) {
   if (!m) return;
-  free(m->g0w); free(m->g0b); free(m->g2w); free(m->g2b); free(m->win64);
-  for (int l = 0; l < NCONV; l++) { free(m->cv[l].wp); free(m->cv[l].b); }
-  free(m);
+  ZL_AFREE(m->g0w); ZL_AFREE(m->g0b); ZL_AFREE(m->g2w); ZL_AFREE(m->g2b); ZL_AFREE(m->win64);
+  for (int l = 0; l < NCONV; l++) { ZL_AFREE(m->cv[l].wp); ZL_AFREE(m->cv[l].b); }
+  free(m);  // calloc
 }
 
 static float *gemm_pack(const float *w, int O, int I) {
@@ -150,6 +182,15 @@ typedef struct {
   float g0[256], g1[7040];
 } Scratch;
 static __thread Scratch *S;
+// Frees this thread's scratch (about 8 MB). The addon calls it when a Node environment (a worker thread) is torn down:
+// an app can unload an avatar by stopping its worker threads, and each stopped thread kept its scratch otherwise. Not a
+// thread-exit destructor: Node may unload the addon before the thread itself ends.
+static void scratch_free(Scratch *s) {
+  float *all[] = { s->P40, s->P64, s->P32, s->P16, s->X0, s->B0, s->E, s->G, s->J, s->L, s->O2, s->M, s->U00, s->D1, s->U10, s->D2, s->U20, s->D3, s->F, s->racc };
+  for (unsigned i = 0; i < sizeof all / sizeof *all; i++) ZL_AFREE(all[i]);
+  free(s);  // calloc
+}
+EXPORT void KNAME(thread_free)(void) { if (S) { scratch_free(S); S = NULL; } }
 
 static size_t padded(int H, int W, int C) { return (size_t)(H + 2) * (W + 2 + SLACK) * C; }
 static float *zeros(size_t n) { float *p = amalloc(n * 4); if (p) memset(p, 0, n * 4); return p; }
@@ -164,7 +205,7 @@ static Scratch *scratch(void) {
   s->F = zeros((size_t)8 * (BOX_H + 2) * FPW);
   s->racc = zeros((size_t)(176 + 24) * 128);
   float *all[] = { s->P40, s->P64, s->P32, s->P16, s->X0, s->B0, s->E, s->G, s->J, s->L, s->O2, s->M, s->U00, s->D1, s->U10, s->D2, s->U20, s->D3, s->F, s->racc };
-  for (unsigned i = 0; i < sizeof all / sizeof *all; i++) if (!all[i]) return NULL;  // out of memory: run() reports it
+  for (unsigned i = 0; i < sizeof all / sizeof *all; i++) if (!all[i]) { scratch_free(s); return NULL; }  // out of memory: run() reports it
   return S = s;
 }
 
@@ -340,6 +381,13 @@ static void tail(const LipF *m, const float *D3, float *F, float *out) {
 EXPORT int KNAME(run)(const LipF *m, const float *feat, const float *z, float *out) {
   Scratch *s = scratch();
   if (!s) return -1;
+#if defined(__aarch64__) && LIPF_FZ
+  // build option (-DLIPF_FZ=1), off in the shipped build: flush denormals to zero inside run() only (FPCR.FZ), restored
+  // before returning. Off keeps the arithmetic of the x86 kernels (which do not set FTZ/DAZ); on, a real pack gave
+  // the same bytes either way (the CI workflow measures whether it is faster)
+  uint64_t fpcr0; __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr0));
+  __asm__ volatile("msr fpcr, %0" : : "r"(fpcr0 | (1ull << 24)));
+#endif
   gemm(m->g0w, m->g0b, 640, 256, z, s->g0, 20.0f, A_SILU);
   gemm(m->g2w, m->g2b, 256, 7040, s->g0, s->g1, 1.0f, A_NONE);
   // concat (feat: 32 channels, zfc2: 8 channels) into the zero-bordered NHWC input of inp
@@ -364,6 +412,9 @@ EXPORT int KNAME(run)(const LipF *m, const float *feat, const float *z, float *o
   act_pad(s->D2, 80, 176, 16, A_NONE, s->P16); conv(&cv[12], s->P16, s->U20, NULL, s->racc);
   act_pad(s->U20, 80, 176, 16, A_RELU, s->P16); conv(&cv[13], s->P16, s->D3, NULL, s->racc);
   tail(m, s->D3, s->F, out);
+#if defined(__aarch64__) && LIPF_FZ
+  __asm__ volatile("msr fpcr, %0" : : "r"(fpcr0));
+#endif
   return 0;
 }
 

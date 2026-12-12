@@ -1,7 +1,7 @@
 // The native float32 frame model (native/x86/lipf.c through the addon): its output equals a plain JavaScript float32
 // implementation of the WebGPU frame model (src/runtime/wgsl.ts buildFrame and its shaders) on random weights, on both
 // kernels, and it gives the same bytes when several threads run it at once. Needs no avatar files; skips where the
-// linux-x64 addon is not built or the CPU has neither kernel.
+// addon is not built (linux-x64, linux-arm64, darwin-arm64).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -81,7 +81,7 @@ function inputs(seed) {
 
 const kernels = () => {
   const k = [];
-  for (const name of ['avx512', 'avx2']) { try { addon.createF32(new Float32Array(addon.blobSizeF32()), name); k.push(name); } catch { /* not on this CPU */ } }
+  for (const name of ['avx512', 'avx2', 'neon']) { try { addon.createF32(new Float32Array(addon.blobSizeF32()), name); k.push(name); } catch { /* not on this CPU */ } }
   return k;
 };
 
@@ -105,7 +105,7 @@ test('float32 frame model = the WebGPU arithmetic in JavaScript (random weights,
 
 test('float32 frame model: wrong weights size and bad arguments are refused', { skip }, () => {
   assert.throws(() => addon.createF32(new Float32Array(10)), /wrong size/);
-  assert.throws(() => addon.createF32(new Float32Array(addon.blobSizeF32()), 'sse41'), /auto, avx512 or avx2/);
+  assert.throws(() => addon.createF32(new Float32Array(addon.blobSizeF32()), 'sse41'), /float32 kernel must be auto(, avx512 or avx2| or neon)$/);
   const m = addon.createF32(new Float32Array(addon.blobSizeF32()));
   assert.throws(() => addon.runF32(m.model, new Float32Array(5), new Float32Array(640), new Float32Array(168960)), /runF32/);
 });
@@ -138,4 +138,44 @@ test('float32 frame model: several threads and several models at once give the b
     w.once('message', res); w.once('error', rej);
   })));
   for (const r of results) r.forEach((b64, i) => assert.equal(b64, alone[i % 3]));
+});
+
+// An app can unload an avatar by stopping its worker threads. Each thread that ran the float32 model had a
+// scratch of about 8 MB that stayed allocated after the thread ended; 40 short threads grew the process by ~320 MB.
+test('float32 frame model: a thread\'s scratch is freed when the thread ends (many short threads, bounded memory)', { skip: skip || (process.platform !== 'linux' && 'reads /proc') }, async () => {
+  const { readFileSync } = await import('node:fs');
+  const rss = () => Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync('/proc/self/status', 'utf8'))[1]) / 1024;
+  const blob = randomBlob(addon.blobSizeF32());
+  const code = `
+    const { parentPort, workerData } = require('node:worker_threads');
+    const a = require(workerData.path);
+    const m = a.createF32(new Float32Array(workerData.blob));
+    const o = new Float32Array(168960);
+    a.runF32(m.model, new Float32Array(28160), new Float32Array(640), o);
+    parentPort.postMessage(1);`;
+  const once = () => new Promise((res, rej) => {
+    const w = new Worker(code, { eval: true, workerData: { path, blob: blob.buffer.slice(0) } });
+    w.once('message', () => w.terminate().then(res)); w.once('error', rej);
+  });
+  for (let i = 0; i < 4; i++) await once();
+  const before = rss();
+  for (let i = 0; i < 40; i++) await once();
+  const grew = rss() - before;
+  assert.ok(grew < 120, `the process grew by ${grew.toFixed(0)} MB over 40 threads (8 MB per thread would be ~320)`);
+});
+
+// The kernels give the same bytes as one another (AVX-512, AVX2 and NEON do the same fused multiply-adds in the same
+// order). Seeded weights and inputs; the sha256 of the output was recorded on AVX-512 and AVX2 (x86-64) and NEON
+// (arm64). A change of this value means the arithmetic changed on that kernel.
+const F32_SHA256 = '864f44076998df34e187cdda9196ed3f8ed848a094b6c843dc99e9d8f05e98bb';
+test('float32 frame model: every kernel gives the recorded bytes (seeded weights and inputs)', { skip }, async () => {
+  const { createHash } = await import('node:crypto');
+  const blob = randomBlob(addon.blobSizeF32());
+  const { feat, z } = inputs(11);
+  for (const k of kernels()) {
+    const m = addon.createF32(blob, k);
+    const out = new Float32Array(168960);
+    addon.runF32(m.model, feat, z, out);
+    assert.equal(createHash('sha256').update(Buffer.from(out.buffer)).digest('hex'), F32_SHA256, `kernel ${k}`);
+  }
 });

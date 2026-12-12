@@ -111,7 +111,7 @@ test('logMel: the FFT with the twiddle table and reused scratch gives the same v
 
 const addonPath = nativeAddonPath();
 const addon = addonPath ? createRequire(import.meta.url)(addonPath) : null;
-const noSconv = !addon || typeof addon.sconv !== 'function' || !addon.sconvKernel?.() ? 'native addon with sconv not built, or this CPU has neither AVX-512F nor AVX2' : false;
+const noSconv = !addon || typeof addon.sconv !== 'function' || !addon.sconvKernel?.() ? 'native addon with sconv not built, or no sconv kernel for this CPU' : false;
 
 /** Random sentence-model weights under the names CpuSentenceModel reads (conv w packed [O/4][C][3][4], b [O]). */
 function randomSentenceWeights() {

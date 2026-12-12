@@ -1,6 +1,7 @@
 // zen-lipsync/node (Node.js >= 26.12.1): the CPU runtime for servers. create() loads an avatar (files or URLs) and the two
-// models on the CPU (the frame model native: AVX-512 VNNI > AVX2 > SSE4.1 on linux-x64, else WebAssembly); the
-// avatar turns speech into video frames: frames() (raw RGB), render() (an MP4 / WebM file), stream() (fMP4 / WebM /
+// models on the CPU (the frame model native: AVX-512 VNNI > AVX2 > SSE4.1 on linux-x64, darwin-x64 and win32-x64,
+// NEON on linux-arm64 and darwin-arm64, else WebAssembly); the avatar turns speech into video frames: frames() (raw
+// RGB), render() (an MP4 / WebM file), stream() (fMP4 / WebM /
 // JPEG for delivery). ffmpeg (an external program) decodes the idle video and encodes the outputs.
 import type { MouthOpen } from '../core/mouth-open.js';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -46,10 +47,11 @@ export interface NodeCreateOptions {
   backend?: NodeBackend;
   /**
    * Arithmetic of the frame model. 'float32': the same output as the browser (frame.i8.wgw, else frame.wgw); native
-   * only (AVX-512F or AVX2 with FMA, linux-x64). 'int8': frame.lip8, fastest (AVX-512 VNNI), its rounding can show as
-   * fine grain around the mouth. Not given (default): float32 when the native float32 frame model loads, else int8
-   * (backend 'cpu-wasm', no native addon, or a CPU without AVX2); avatar.kernel tells which. Given 'float32' with
-   * backend 'cpu-wasm' is refused, and fails when the native float32 frame model does not load.
+   * only (AVX-512F or AVX2 with FMA on linux-x64, darwin-x64 and win32-x64; NEON on linux-arm64 and darwin-arm64).
+   * 'int8': frame.lip8, fastest (AVX-512 VNNI), its rounding can show as fine grain around the mouth. Not given (default):
+   * float32 when the native float32 frame model loads, else int8 (backend 'cpu-wasm', no native addon, or an x86-64 CPU
+   * without AVX2); avatar.kernel tells which. Given 'float32' with backend 'cpu-wasm' is refused, and fails when the
+   * native float32 frame model does not load.
    */
   precision?: FramePrecision;
   /** Idle loop shown first (default: the avatar's default). */

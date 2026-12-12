@@ -45,14 +45,14 @@ npm レジストリには公開していません。GitHub から指定します
 
 ```sh
 # npm
-npm i github:zenryokukikai/zen-lipsync#v1.6.2
+npm i github:zenryokukikai/zen-lipsync#v1.7.0
 # pnpm
-pnpm add github:zenryokukikai/zen-lipsync#v1.6.2
+pnpm add github:zenryokukikai/zen-lipsync#v1.7.0
 # yarn
-yarn add github:zenryokukikai/zen-lipsync#v1.6.2
+yarn add github:zenryokukikai/zen-lipsync#v1.7.0
 ```
 
-- `#v1.6.2` はタグまたはコミットハッシュで固定してください。
+- `#v1.7.0` はタグまたはコミットハッシュで固定してください。
 - 同梱のアバター 1.3.0（`zen-lipsync-avatars#v1.3.0`、口を描くモデル）は SDK 1.6.2 以降で使ってください（1.5.x でも読み込めますが、Node で描くと口元が待機映像より少し明るく見えることがあります）。1.4.0 以前の SDK は読み込みを止めます（エラー「version 1 or 2」）。
 - Node.js 26.12.1（`.mise.toml` で固定、`mise install`）。
 - アバターパックは同梱されません。zen-lipsync-avatars を配置して `avatar` / `assetsPath` / `assetsBaseUrl` で指定します。
@@ -186,7 +186,7 @@ Node.js 26.12.1+、CPU のみ（GPU 不使用）。
 
 **必要なもの**
 - **ffmpeg**：待機映像の読み込みと動画の書き出しに使います。`PATH` のものを使います（`apt install ffmpeg` など）。別の場所なら `ffmpegPath` か環境変数 `ZEN_LIPSYNC_FFMPEG`。待機映像の色（BT.709）は、ffmpeg が読んだ画素を SDK が RGB に変えます（ネイティブ版、無ければ WebAssembly）。
-- **ネイティブ版（任意、おすすめ）**：linux-x64 なら `pnpm run build:native`（`native/node/build.sh`）でネイティブ版を作れます（gcc が必要）。既定の float32（ブラウザと同じ画質）はネイティブ版で動きます。作らない場合と、ほかの OS は WebAssembly 版の int8 で動きます。
+- **ネイティブ版（任意、おすすめ）**：linux-x64・linux-arm64・darwin-arm64・darwin-x64 なら `pnpm run build:native`（`native/node/build.sh`。linux は gcc、macOS は clang が必要）、Windows（x64）なら `node native/node/build-win.mjs`（clang-cl と MSVC の開発環境が必要。Node のヘッダーと node.lib は nodejs.org から取って SHASUMS256.txt で確かめます）でネイティブ版を作れます。既定の float32（ブラウザと同じ画質）はネイティブ版で動きます。arm64 は NEON で、x86-64 と同じ出力（同じバイト）になります。作らない場合と、ほかの OS は WebAssembly 版の int8 で動きます。
 - アバターのファイル（zen-lipsync-avatars を clone したディレクトリ、または配信している URL）。
 
 ```js
@@ -202,7 +202,7 @@ avatar.destroy();
 
 - **音声を少しずつ渡す**：`frames()`／`render()`／`stream()` には、音声 1 つの代わりに、音声のチャンクの（非同期）イテレータも渡せます。次のチャンクの準備は別スレッドで、今のチャンクを描いている間に進みます。音声は隙間なく繋がります。
 - **`realtime: true`**：1 秒 25 フレームずつ。次の音声が届くまでは待機映像を出し続けます。出力は `startDelayMs`（既定 600 ms）遅れて始まります。
-- **`create()` のオプション**：`backend`（`'auto'`（既定：ネイティブ版があればそれ、なければ WebAssembly）、`'cpu-native'`、`'cpu-wasm'`）、`idle`、`assetsBaseUrl`（`assetsPath` の代わりに URL）、`idleCache`（`'stream'`（既定）／`'memory'`）、`precision`（`'float32'`（ブラウザと同じ画質。ネイティブ版だけ）／`'int8'`（速い））。指定しないときは、ネイティブの float32 版が読み込めれば float32、読み込めなければ（`backend: 'cpu-wasm'`、ネイティブ版がない、AVX2 がない CPU）int8 です。どの版で動いているかは `avatar.kernel`（float32：`avx512-f32`／`avx2-f32`、int8：`avx512`／`avx2`／`sse41`／`wasm`）。
+- **`create()` のオプション**：`backend`（`'auto'`（既定：ネイティブ版があればそれ、なければ WebAssembly）、`'cpu-native'`、`'cpu-wasm'`）、`idle`、`assetsBaseUrl`（`assetsPath` の代わりに URL）、`idleCache`（`'stream'`（既定）／`'memory'`）、`precision`（`'float32'`（ブラウザと同じ画質。ネイティブ版だけ）／`'int8'`（速い））。指定しないときは、ネイティブの float32 版が読み込めれば float32、読み込めなければ（`backend: 'cpu-wasm'`、ネイティブ版がない、AVX2 がない x86-64 の CPU）int8 です。どの版で動いているかは `avatar.kernel`（float32：`avx512-f32`／`avx2-f32`／`neon-f32`、int8：`avx512`／`avx2`／`sse41`／`neon`／`wasm`）。
 - 例：zen-lipsync-avatars の `examples/node-mp4/`（WAV → MP4）、`examples/node-stream/`（WebSocket で配信）、`examples/node-tts/`（文章 → MP4）、`examples/conversation/`（ブラウザで会話）。
 
 ### 音声ファイルから長い動画を作る
