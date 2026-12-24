@@ -99,6 +99,8 @@ const FPS = 25;
 const FADE_FRAMES = 8;
 /** realtime: the time a chunk's preparation is taken to need before one was measured (ms). */
 const FIRST_PREP_MS = 80;
+/** realtime: a ready chunk is planned again for an earlier position when that saves more than this many frames. */
+const HURRY_FRAMES = 3;
 /** Frames of the frame model run per step (the native kernel runs one at a time; batching only groups the copies). */
 const BATCH = 4;
 
@@ -109,6 +111,8 @@ interface Prepared {
   /** The walk position the latents were computed for (the chunk is drawn from there), and the idle switches made by then. */
   walkStart: number;
   switches: number;
+  /** How long this preparation took (ms). */
+  prepMs: number;
   mel: Awaited<ReturnType<SpeechPrep['mel']>>;
   zl: Uint16Array;
   /** Per frame of this chunk: false when nothing sounds under it (its mouth patch is left off). */
@@ -170,10 +174,14 @@ export class NodeAvatar implements AvatarHandle {
     const tl = new OutputTimeline(opts.audioSampleRate ?? 0);
     const realtime = opts.realtime ?? false;
     const t0 = performance.now() + (realtime ? (opts.startDelayMs ?? 600) : 0);
+    // realtime: what one frame takes without the waiting (drawing it, and the reader), and when the last one was due
+    let frameMs = 0, last = 0;
     const pace = async (): Promise<void> => {
       if (!realtime) return;
+      if (last) frameMs = performance.now() - last;
       const due = t0 + (tl.frameIndex * 1000) / FPS - performance.now();
       if (due > 1) await new Promise((r) => setTimeout(r, due));
+      last = performance.now();
     };
     const frame = (rgb: Buffer, speaking: boolean): NodeFrame => ({ ...tl.next(), width: this.width, height: this.height, rgb, speaking });
 
@@ -186,11 +194,16 @@ export class NodeAvatar implements AvatarHandle {
       const mel = again?.mel ?? await this.prep.mel(c.pcm.slice(), c.sampleRate);
       const zl = await sentenceLatents(this.lips, pack, { startStep, frames: mel.frames, melFrames: mel.melFrames, gather: mel.gather, mel: mel.mel }, this.mouthOpen);
       const speech = again?.speech ?? speechMask(mel.mel, mel.melFrames, mel.gather, mel.frames);
-      this.prepMs = Math.max(performance.now() - t, this.prepMs * 0.8);
-      return { audio: c.pcm, rate: c.sampleRate, frames: mel.frames, walkStart: startStep, switches, mel, zl, speech };
+      const prepMs = performance.now() - t;
+      this.prepMs = Math.max(prepMs, this.prepMs * 0.8);
+      return { audio: c.pcm, rate: c.sampleRate, frames: mel.frames, walkStart: startStep, switches, prepMs, mel, zl, speech };
     };
-    // realtime: the walk position of the first frame that is due after a chunk prepared from now on is ready (one frame spare)
-    const reachable = (): number => this.step + Math.max(0, Math.ceil(((performance.now() + this.prepMs - t0) * FPS) / 1000) + 1 - tl.frameIndex);
+    // realtime: the walk position of the first frame that is due after a chunk prepared from now on is ready (one frame spare).
+    // An output behind its clock (a slow reader) does not get through the frames it is behind by in that time: no more than it makes
+    const reachable = (prepMs = this.prepMs): number => {
+      const due = Math.ceil(((performance.now() + prepMs - t0) * FPS) / 1000) + 1 - tl.frameIndex;
+      return this.step + Math.max(0, Math.min(due, Math.ceil(prepMs / Math.max(frameMs, 1)) + 1));
+    };
     type Next = { c: SpeechAudio; p: Prepared } | null;
     // a chunk that comes while the previous one is drawn is planned right after it; one that comes later (idle frames are
     // running), or after an idle switch, as far ahead as its preparation takes
@@ -213,6 +226,7 @@ export class NodeAvatar implements AvatarHandle {
           // The latents fit only the walk position they were computed for (the reference latents carry where the mouth is in
           // the frame: drawn elsewhere, the mouth lands off the face). Idle frames go on until the chunk is ready and the
           // walk is there; a chunk that missed its position (slower than measured, or the loop was switched) is planned again.
+          let hurried = false;
           for (;;) {
             let ready = false;
             void pending.then(() => { ready = true; }, () => { ready = true; });
@@ -225,6 +239,15 @@ export class NodeAvatar implements AvatarHandle {
             got = await pending;
             if (!got) break;
             const { c, p } = got;
+            // ready long before its position (an earlier chunk was slow or long, this one is not): planned again, once, for
+            // the position its own time allows, so one slow chunk does not hold back the ones after it
+            const sooner = reachable(p.prepMs);
+            if (!hurried && p.switches === this.switches && sooner + HURRY_FRAMES < p.walkStart && this.step < p.walkStart) {
+              hurried = true;
+              pending = prepare(c, sooner, p).then((q) => ({ c, p: q }));
+              pending.catch(() => undefined);
+              continue;
+            }
             while (p.switches === this.switches && this.step < p.walkStart) {
               await pace();
               if (p.switches === this.switches) yield frame(await this.baseImage(), false);

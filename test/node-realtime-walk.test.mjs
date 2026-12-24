@@ -54,9 +54,36 @@ test('realtime: a chunk after idle frames is drawn from the walk position it was
 test('realtime: a chunk slower than expected is computed again, not drawn at another position', async () => {
   const { av, seen, runs } = fake({ delay: (r) => (r === 1 ? 700 : 20) });
   await collect(av.frames((async function* () { yield chunk(0.4); await sleep(700); yield chunk(0.4); })(), { realtime: true, startDelayMs: 100 }));
-  assert.equal(runs(), 3);
+  // the second time it is fast: ready long before its position, so it is planned once more for an earlier one
+  assert.equal(runs(), 4);
   assert.equal(seen.length, 20);
   aligned(seen);
+});
+
+test('realtime: one slow chunk does not hold back the start of the ones after it', async () => {
+  const { av, seen } = fake({ delay: (r) => (r === 0 ? 1200 : 20) });
+  const sent = [], started = []; let was = false;
+  await collect(av.frames((async function* () {
+    for (let i = 0; i < 3; i++) { sent.push(performance.now()); yield chunk(0.4); await sleep(i ? 900 : 2200); }
+  })(), { realtime: true, startDelayMs: 100 }), (f) => { if (f.speaking && !was) started.push(performance.now()); was = f.speaking; });
+  assert.equal(started.length, 3);
+  aligned(seen);
+  for (const i of [1, 2]) assert.ok(started[i] - sent[i] < 500, `chunk ${i} started ${Math.round(started[i] - sent[i])} ms after its audio`);
+});
+
+test('realtime: a reader slower than the clock does not put off the speech more and more', async () => {
+  const { av, seen } = fake({ delay: () => 40 });
+  const sent = [], started = []; let was = false;
+  for await (const f of av.frames((async function* () {
+    for (let i = 0; i < 4; i++) { sent.push(performance.now()); yield chunk(0.4); await sleep(1500); }
+  })(), { realtime: true, startDelayMs: 100 })) {
+    if (f.speaking && !was) started.push(performance.now());
+    was = f.speaking;
+    await sleep(55); // a frame is due every 40 ms
+  }
+  assert.equal(started.length, 4);
+  aligned(seen);
+  started.forEach((s, i) => assert.ok(s - sent[i] < 600, `chunk ${i} started ${Math.round(s - sent[i])} ms after its audio`));
 });
 
 test('realtime: chunks that are ready in time follow each other without idle frames, the first one without any before it', async () => {
@@ -113,7 +140,8 @@ test('realtime: switched to another loop and back while a chunk is computed: pla
     yield chunk(0.4);
   })(), { realtime: true, startDelayMs: 100 }), (f) => { if (f.speaking && ++spoke === 11) startedAt = performance.now(); });
   assert.equal(av.idle, 'normal');
-  assert.equal(runs(), 3);
+  // planned again after the switches, and once more for an earlier position (the second time it is fast)
+  assert.equal(runs(), 4);
   aligned(seen);
   assert.ok(startedAt - sentAt < 1000, `the speech started ${Math.round(startedAt - sentAt)} ms after its audio`);
 });
